@@ -1,0 +1,136 @@
+name: Ghidra decompile (SettingsPopup)
+on:
+  workflow_dispatch:
+    inputs:
+      ipa_url:
+        description: "Lien direct de l'IPA (laisser vide si tu utilises release_tag)"
+        required: false
+        default: ""
+      release_tag:
+        description: "Tag d'une Release de ce depot qui contient l'IPA (marche meme en prive)"
+        required: false
+        default: ""
+permissions:
+  contents: read
+jobs:
+  decompile:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Recuperer l'IPA
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ -n "${{ inputs.release_tag }}" ]; then
+            gh release download "${{ inputs.release_tag }}" --repo "${{ github.repository }}" --pattern '*.ipa' --output game.ipa
+          elif [ -n "${{ inputs.ipa_url }}" ]; then
+            curl -L --fail -o game.ipa "${{ inputs.ipa_url }}"
+          elif [ -f game.ipa ]; then
+            echo "game.ipa trouve dans le depot"
+          else
+            echo "Aucun IPA : renseigne ipa_url ou release_tag"; exit 1
+          fi
+          ls -la game.ipa
+
+      - name: Extraire l'executable du jeu
+        run: |
+          mkdir -p ipa && unzip -q game.ipa -d ipa
+          APP=$(ls -d ipa/Payload/*.app | head -1)
+          EXE=$(python3 -c "import plistlib,sys;print(plistlib.load(open(sys.argv[1]+'/Info.plist','rb'))['CFBundleExecutable'])" "$APP")
+          cp "$APP/$EXE" game.bin
+          ls -la game.bin
+          file game.bin || true
+
+      - name: Installer Ghidra (derniere version)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download --repo NationalSecurityAgency/ghidra --pattern 'ghidra_*_PUBLIC_*.zip' --output ghidra.zip
+          unzip -q ghidra.zip
+          GH=$(ls -d ghidra_*_PUBLIC | head -1)
+          echo "GHIDRA=$PWD/$GH" >> "$GITHUB_ENV"
+          sed -i 's/^MAXMEM=.*/MAXMEM=10G/' "$GH/support/launch.properties"
+
+      - name: Liste des fonctions a decompiler (RVA du dump)
+        run: |
+          cat > targets.txt <<'EOF'
+          0x43D67C SettingsPopup.Init
+          0x43D818 SettingsPopup.SetupBasic
+          0x43D934 SettingsPopup.LoadAllButtons
+          0x43F7B0 SettingsPopup.AddDivider
+          0x43FD10 SettingsPopup.Show
+          0x44037C SettingsPopup.AddHooks
+          0x440420 SettingsPopup.UpdatePopupDimension
+          0x440B94 SettingsPopup.GetAmountOfButtons
+          0x43FA40 SettingsButton.InitButton
+          0x4429A8 SettingsButton.OnClick
+          0x442848 SettingsButton.SetupButton
+          0x442AC0 SettingsButton.Refresh
+          EOF
+          sed -i 's/^          //' targets.txt
+          cat targets.txt
+
+      - name: Script Ghidra
+        run: |
+          cat > ExportDecomp.java <<'EOF'
+          import ghidra.app.script.GhidraScript;
+          import ghidra.app.decompiler.*;
+          import ghidra.program.model.address.*;
+          import ghidra.program.model.listing.*;
+          import java.io.*;
+          import java.nio.file.*;
+          import java.util.*;
+
+          public class ExportDecomp extends GhidraScript {
+            @Override
+            public void run() throws Exception {
+              String[] a = getScriptArgs();
+              List<String> lines = Files.readAllLines(Paths.get(a[0]));
+              DecompInterface di = new DecompInterface();
+              di.openProgram(currentProgram);
+              Address base = currentProgram.getImageBase();
+              try (PrintWriter w = new PrintWriter(new File(a[1]))) {
+                w.println("// image base = " + base);
+                for (String l : lines) {
+                  l = l.trim();
+                  if (l.isEmpty() || l.startsWith("#")) continue;
+                  String[] p = l.split("\\s+", 2);
+                  long rva = Long.decode(p[0]);
+                  Address ad = base.add(rva);
+                  Function f = getFunctionAt(ad);
+                  if (f == null) { disassemble(ad); f = createFunction(ad, null); }
+                  w.println();
+                  w.println("// ===== " + (p.length > 1 ? p[1] : "") + " @ " + p[0] + " (" + ad + ")");
+                  if (f == null) { w.println("// fonction introuvable"); continue; }
+                  DecompileResults r = di.decompileFunction(f, 180, monitor);
+                  if (r.decompileCompleted()) w.println(r.getDecompiledFunction().getC());
+                  else w.println("// echec : " + r.getErrorMessage());
+                }
+              }
+            }
+          }
+          EOF
+          sed -i 's/^          //' ExportDecomp.java
+
+      - name: Importer et decompiler
+        run: |
+          mkdir -p out proj
+          "$GHIDRA/support/analyzeHeadless" "$PWD/proj" gameproj \
+            -import game.bin -noanalysis \
+            -scriptPath "$PWD" \
+            -postScript ExportDecomp.java "$PWD/targets.txt" "$PWD/out/decompiled.c" \
+            -deleteProject 2>&1 | tail -n 60
+          ls -la out
+          head -n 40 out/decompiled.c
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: decompiled
+          path: out/decompiled.c
