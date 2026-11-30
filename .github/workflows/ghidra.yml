@@ -92,6 +92,24 @@ jobs:
           0x4429A8 SettingsButton.OnClick
           0x442848 SettingsButton.SetupButton
           0x442AC0 SettingsButton.Refresh
+          0xEA8CC0 Object.Instantiate_SettingsButton
+          0xEAA484 Component.GetComponentsInChildren_SettingsButton
+          0xAF50FC Component.get_transform
+          0xAF5168 Component.get_gameObject
+          0x19BE420 il2cpp_object_new
+          0x43F90C SettingsButtonPayload.ctor
+          0x683F90 Action_UILabel.ctor
+          0xA7A58C Action.ctor
+          0xDB7458 Action_Invoke_helper
+          0x4F34DC UILabel.set_text
+          0x5455B4 UIWidget.set_height
+          0x388180 Layout.Align
+          0x53F668 UIScrollView.ResetPosition
+          0x440C0C SettingsPopup.LoadAllButtons_m0
+          0x440C94 SettingsPopup.LoadAllButtons_m1
+          0x440D28 SettingsPopup.LoadAllButtons_m2
+          0x440DFC SettingsPopup.LoadAllButtons_m3
+          0xAA4EC Action.Invoke
           EOF
           sed -i 's/^          //' targets.txt
           cat targets.txt
