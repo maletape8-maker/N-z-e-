@@ -17,9 +17,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 120
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: "21"
@@ -27,17 +27,36 @@ jobs:
       - name: Recuperer l'IPA
         env:
           GH_TOKEN: ${{ github.token }}
+          IPA_URL: ${{ inputs.ipa_url }}
+          REL_TAG: ${{ inputs.release_tag }}
         run: |
-          if [ -n "${{ inputs.release_tag }}" ]; then
-            gh release download "${{ inputs.release_tag }}" --repo "${{ github.repository }}" --pattern '*.ipa' --output game.ipa
-          elif [ -n "${{ inputs.ipa_url }}" ]; then
-            curl -L --fail -o game.ipa "${{ inputs.ipa_url }}"
+          if [ -n "$REL_TAG" ]; then
+            gh release download "$REL_TAG" --repo "${{ github.repository }}" --pattern '*.ipa' --output game.ipa
+          elif [ -n "$IPA_URL" ]; then
+            URL="$IPA_URL"
+            case "$URL" in
+              *dropbox.com*) URL=$(echo "$URL" | sed -E 's/[?&]dl=0//; s/[?&]raw=1//'); case "$URL" in *\?*) URL="$URL&dl=1";; *) URL="$URL?dl=1";; esac ;;
+              *mediafire.com/file*|*mediafire.com/view*)
+                curl -sL -A "Mozilla/5.0" "$URL" -o page.html
+                D=$(grep -oE 'https://download[0-9]*\.mediafire\.com/[^"]+' page.html | head -1)
+                [ -z "$D" ] && D=$(grep -oE 'aria-label="Download file"[^>]*href="[^"]+"|href="[^"]+"[^>]*aria-label="Download file"' page.html | grep -oE 'https://[^"]+' | head -1)
+                if [ -z "$D" ]; then echo "Lien MediaFire non resolu : utilise un lien direct (Release GitHub ou Dropbox)"; exit 1; fi
+                URL="$D" ;;
+            esac
+            echo "Telechargement depuis : ${URL%%\?*}"
+            curl -L --fail -A "Mozilla/5.0" -o game.ipa "$URL"
           elif [ -f game.ipa ]; then
             echo "game.ipa trouve dans le depot"
           else
             echo "Aucun IPA : renseigne ipa_url ou release_tag"; exit 1
           fi
           ls -la game.ipa
+          if [ "$(head -c 2 game.ipa)" != "PK" ]; then
+            echo "ERREUR : le fichier telecharge n'est pas un IPA (ce n'est pas un zip). Debut du fichier :"
+            head -c 300 game.ipa; echo
+            echo "=> Ton lien n'est pas un lien direct. Utilise une Release GitHub ou un lien Dropbox."
+            exit 1
+          fi
 
       - name: Extraire l'executable du jeu
         run: |
@@ -130,7 +149,7 @@ jobs:
           ls -la out
           head -n 40 out/decompiled.c
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v5
         with:
           name: decompiled
           path: out/decompiled.c
