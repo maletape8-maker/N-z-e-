@@ -1,173 +1,58 @@
-name: Ghidra decompile (SettingsPopup)
-on:
-  workflow_dispatch:
-    inputs:
-      ipa_url:
-        description: "Lien direct de l'IPA (laisser vide si tu utilises release_tag)"
-        required: false
-        default: ""
-      release_tag:
-        description: "Tag d'une Release de ce depot qui contient l'IPA (marche meme en prive)"
-        required: false
-        default: ""
-permissions:
-  contents: read
-jobs:
-  decompile:
-    runs-on: ubuntu-latest
-    timeout-minutes: 120
-    steps:
-      - uses: actions/checkout@v5
+# Debloque le menu Debug de Subway Surfers (DebugSettings.get_IsAllowed -> true)
+# Fonctionne avec Ghidra (Jython) et PyGhidra. A lancer sur UnityFramework (ou l'executable IL2CPP).
+#@category SubwayMods
 
-      - uses: actions/setup-java@v5
-        with:
-          distribution: temurin
-          java-version: "21"
+# (nom, RVA tire de dump.cs)  -> VA Ghidra = image base + RVA
+PATCHES = [
+    ("DebugSettings.get_IsAllowed", 0x341068),
+]
 
-      - name: Recuperer l'IPA
-        env:
-          GH_TOKEN: ${{ github.token }}
-          IPA_URL: ${{ inputs.ipa_url }}
-          REL_TAG: ${{ inputs.release_tag }}
-        run: |
-          if [ -n "$REL_TAG" ]; then
-            gh release download "$REL_TAG" --repo "${{ github.repository }}" --pattern '*.ipa' --output game.ipa
-          elif [ -n "$IPA_URL" ]; then
-            URL="$IPA_URL"
-            case "$URL" in
-              *dropbox.com*) URL=$(echo "$URL" | sed -E 's/[?&]dl=0//; s/[?&]raw=1//'); case "$URL" in *\?*) URL="$URL&dl=1";; *) URL="$URL?dl=1";; esac ;;
-              *mediafire.com/file*|*mediafire.com/view*)
-                curl -sL -A "Mozilla/5.0" "$URL" -o page.html
-                D=$(grep -oE 'https://download[0-9]*\.mediafire\.com/[^"]+' page.html | head -1)
-                [ -z "$D" ] && D=$(grep -oE 'aria-label="Download file"[^>]*href="[^"]+"|href="[^"]+"[^>]*aria-label="Download file"' page.html | grep -oE 'https://[^"]+' | head -1)
-                if [ -z "$D" ]; then echo "Lien MediaFire non resolu : utilise un lien direct (Release GitHub ou Dropbox)"; exit 1; fi
-                URL="$D" ;;
-            esac
-            echo "Telechargement depuis : ${URL%%\?*}"
-            curl -L --fail -A "Mozilla/5.0" -o game.ipa "$URL"
-          elif [ -f game.ipa ]; then
-            echo "game.ipa trouve dans le depot"
-          else
-            echo "Aucun IPA : renseigne ipa_url ou release_tag"; exit 1
-          fi
-          ls -la game.ipa
-          if [ "$(head -c 2 game.ipa)" != "PK" ]; then
-            echo "ERREUR : le fichier telecharge n'est pas un IPA (ce n'est pas un zip). Debut du fichier :"
-            head -c 300 game.ipa; echo
-            echo "=> Ton lien n'est pas un lien direct. Utilise une Release GitHub ou un lien Dropbox."
-            exit 1
-          fi
+# ARM64 : mov w0, #1 ; ret
+NEW = [0x20, 0x00, 0x80, 0x52, 0xC0, 0x03, 0x5F, 0xD6]
 
-      - name: Extraire l'executable du jeu
-        run: |
-          mkdir -p ipa && unzip -q game.ipa -d ipa
-          APP=$(ls -d ipa/Payload/*.app | head -1)
-          EXE=$(python3 -c "import plistlib,sys;print(plistlib.load(open(sys.argv[1]+'/Info.plist','rb'))['CFBundleExecutable'])" "$APP")
-          cp "$APP/$EXE" game.bin
-          ls -la game.bin
-          file game.bin || true
+def sb(v):
+    return v - 256 if v > 127 else v
 
-      - name: Installer Ghidra (derniere version)
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          gh release download --repo NationalSecurityAgency/ghidra --pattern 'ghidra_*_PUBLIC_*.zip' --output ghidra.zip
-          unzip -q ghidra.zip
-          GH=$(ls -d ghidra_*_PUBLIC | head -1)
-          echo "GHIDRA=$PWD/$GH" >> "$GITHUB_ENV"
-          sed -i 's/^MAXMEM=.*/MAXMEM=10G/' "$GH/support/launch.properties"
+base = currentProgram.getImageBase()
+mem = currentProgram.getMemory()
+fm = currentProgram.getFunctionManager()
+rm = currentProgram.getReferenceManager()
+print("Image base : %s" % base)
 
-      - name: Liste des fonctions a decompiler (RVA du dump)
-        run: |
-          cat > targets.txt <<'EOF'
-          0x43D67C SettingsPopup.Init
-          0x43D818 SettingsPopup.SetupBasic
-          0x43D934 SettingsPopup.LoadAllButtons
-          0x43F7B0 SettingsPopup.AddDivider
-          0x43FD10 SettingsPopup.Show
-          0x44037C SettingsPopup.AddHooks
-          0x440420 SettingsPopup.UpdatePopupDimension
-          0x440B94 SettingsPopup.GetAmountOfButtons
-          0x43FA40 SettingsButton.InitButton
-          0x4429A8 SettingsButton.OnClick
-          0x442848 SettingsButton.SetupButton
-          0x442AC0 SettingsButton.Refresh
-          0xEA8CC0 Object.Instantiate_SettingsButton
-          0xEAA484 Component.GetComponentsInChildren_SettingsButton
-          0xAF50FC Component.get_transform
-          0xAF5168 Component.get_gameObject
-          0x19BE420 il2cpp_object_new
-          0x43F90C SettingsButtonPayload.ctor
-          0x683F90 Action_UILabel.ctor
-          0xA7A58C Action.ctor
-          0xDB7458 Action_Invoke_helper
-          0x4F34DC UILabel.set_text
-          0x5455B4 UIWidget.set_height
-          0x388180 Layout.Align
-          0x53F668 UIScrollView.ResetPosition
-          0x440C0C SettingsPopup.LoadAllButtons_m0
-          0x440C94 SettingsPopup.LoadAllButtons_m1
-          0x440D28 SettingsPopup.LoadAllButtons_m2
-          0x440DFC SettingsPopup.LoadAllButtons_m3
-          0xAA4EC Action.Invoke
-          EOF
-          sed -i 's/^          //' targets.txt
-          cat targets.txt
+for name, rva in PATCHES:
+    addr = base.add(rva)
+    fn = fm.getFunctionAt(addr)
+    print("")
+    print("=== %s  RVA 0x%X  ->  %s" % (name, rva, addr))
+    if fn is None:
+        print("ATTENTION : aucune fonction a cette adresse.")
+        print("L'image base n'est peut-etre pas 0x100000000, ou ce n'est pas le bon binaire.")
+        if not askYesNo("Patch", "Pas de fonction a %s. Patcher quand meme ?" % addr):
+            continue
+    else:
+        print("fonction trouvee : %s" % fn.getName())
+    old = [mem.getByte(addr.add(i)) & 0xFF for i in range(len(NEW))]
+    print("octets d'origine : %s" % " ".join("%02X" % b for b in old))
+    if old == NEW:
+        print("deja patche, rien a faire")
+        continue
+    try:
+        info = mem.getAddressSourceInfo(addr)
+        print("offset dans le fichier : 0x%X" % info.getFileBytesOffset())
+    except Exception as e:
+        print("offset fichier indisponible (%s)" % e)
+    clearListing(addr, addr.add(len(NEW) - 1))
+    for i in range(len(NEW)):
+        setByte(addr.add(i), sb(NEW[i]))
+    disassemble(addr)
+    print("octets patches   : %s" % " ".join("%02X" % b for b in NEW))
+    refs = rm.getReferencesTo(addr)
+    n = 0
+    for r in refs:
+        n += 1
+        if n <= 15:
+            print("  appelee depuis : %s" % r.getFromAddress())
+    print("  (%d references)" % n)
 
-      - name: Script Ghidra
-        run: |
-          cat > ExportDecomp.java <<'EOF'
-          import ghidra.app.script.GhidraScript;
-          import ghidra.app.decompiler.*;
-          import ghidra.program.model.address.*;
-          import ghidra.program.model.listing.*;
-          import java.io.*;
-          import java.nio.file.*;
-          import java.util.*;
-
-          public class ExportDecomp extends GhidraScript {
-            @Override
-            public void run() throws Exception {
-              String[] a = getScriptArgs();
-              List<String> lines = Files.readAllLines(Paths.get(a[0]));
-              DecompInterface di = new DecompInterface();
-              di.openProgram(currentProgram);
-              Address base = currentProgram.getImageBase();
-              try (PrintWriter w = new PrintWriter(new File(a[1]))) {
-                w.println("// image base = " + base);
-                for (String l : lines) {
-                  l = l.trim();
-                  if (l.isEmpty() || l.startsWith("#")) continue;
-                  String[] p = l.split("\\s+", 2);
-                  long rva = Long.decode(p[0]);
-                  Address ad = base.add(rva);
-                  Function f = getFunctionAt(ad);
-                  if (f == null) { disassemble(ad); f = createFunction(ad, null); }
-                  w.println();
-                  w.println("// ===== " + (p.length > 1 ? p[1] : "") + " @ " + p[0] + " (" + ad + ")");
-                  if (f == null) { w.println("// fonction introuvable"); continue; }
-                  DecompileResults r = di.decompileFunction(f, 180, monitor);
-                  if (r.decompileCompleted()) w.println(r.getDecompiledFunction().getC());
-                  else w.println("// echec : " + r.getErrorMessage());
-                }
-              }
-            }
-          }
-          EOF
-          sed -i 's/^          //' ExportDecomp.java
-
-      - name: Importer et decompiler
-        run: |
-          mkdir -p out proj
-          "$GHIDRA/support/analyzeHeadless" "$PWD/proj" gameproj \
-            -import game.bin -noanalysis \
-            -scriptPath "$PWD" \
-            -postScript ExportDecomp.java "$PWD/targets.txt" "$PWD/out/decompiled.c" \
-            -deleteProject 2>&1 | tail -n 60
-          ls -la out
-          head -n 40 out/decompiled.c
-
-      - uses: actions/upload-artifact@v5
-        with:
-          name: decompiled
-          path: out/decompiled.c
+print("")
+print("FINI. Exporte avec : File > Export Program > Format 'Original File' > OK.")
