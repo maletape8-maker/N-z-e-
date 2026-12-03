@@ -1,20 +1,16 @@
-Contexte : jeu Unity IL2CPP (Subway Surfers), IPA iOS fourni. Usage perso, hors-ligne.
-
-Objectif : créer un mode "The Floor is Lava". Quelques secondes (3 s) après le début d'une partie, si le joueur touche le sol (rails, hors toit de train/rampe/hoverboard/saut), il meurt.
-
-Étapes :
-1. Extrais l'IPA, récupère le binaire UnityFramework et global-metadata.dat, puis lance Il2CppDumper et le script Ghidra (ghidra.py + script.json).
-2. Dans la classe `Character` (singleton `Character.Instance`), décompile et explique :
-   - `IsRunningOnGround()` (RVA 0x2C5B94) : renvoie-t-il vrai sur un toit de train, une rampe, un hoverboard, en saut ? Sinon, trouve la bonne condition "au sol" (voir aussi `IsGrounded` à l'offset 0xC8, `IsAboveGroundOfCharacterRoute` getter 0x2BFFAC, `LastGroundedY`).
-   - `ExecuteKillSwitch()` (RVA 0x2C400C) : que fait-elle exactement ? Tue-t-elle proprement le joueur (DeathCause.KillSwitch = 3) ? Quelles conditions faut-il (ex. champ `_killSwitchEnabled` à 0x90, `KillSwitchEnabled` setter 0x2BFEEC) ?
-   - `Update()` (RVA 0x2C3A78) et `FixedUpdate()` (0x2C3990) : où brancher le hook.
-   - Plan B pour tuer : `HandleStumble(...)` (0x2C7F88) avec isCriticalHit = true, ou `NotifyCriticalHit` (0x2C8538).
-   - Comment détecter le début de partie (timer à zéro quand la partie démarre).
-3. Écris un tweak/dylib qui :
-   - résout la base de UnityFramework au runtime (dyld image header + slide) et applique les RVA ci-dessus ;
-   - hooke `Character.Update` ;
-   - démarre un timer de 3 s au début de la partie ;
-   - ensuite, si la condition "au sol" est vraie, appelle `ExecuteKillSwitch` sur l'instance.
-4. Prépare un workflow GitHub Actions qui compile le dylib et l'injecte dans l'IPA (sideload, sans jailbreak), puis produit l'IPA patchée en artefact.
-
-Livrables : un résumé de ce que font les 3 méthodes (avec leur pseudo-code), le code du hook, le workflow, et la liste de ce qui reste incertain. Ne devine pas : si un RVA ne correspond pas au binaire de l'IPA, retrouve la fonction par son nom via le dump.
+      - name: Liste des fonctions a decompiler (RVA du dump)
+        run: |
+          cat > targets.txt <<'EOF'
+          0x2C5B94 Character.IsRunningOnGround
+          0x2C400C Character.ExecuteKillSwitch
+          0x2C3A78 Character.Update
+          0x2C3990 Character.FixedUpdate
+          0x2C7F88 Character.HandleStumble
+          0x2C8538 Character.NotifyCriticalHit
+          0x2BFFAC Character.get_IsAboveGroundOfCharacterRoute
+          0x2C8C40 Character.IsGrounded_OnChange
+          0x2BFEEC Character.set_KillSwitchEnabled
+          0x2C61A4 Character.NotifyOnLanding
+          EOF
+          sed -i 's/^          //' targets.txt
+          cat targets.txt
