@@ -1,58 +1,20 @@
-# Debloque le menu Debug de Subway Surfers (DebugSettings.get_IsAllowed -> true)
-# Fonctionne avec Ghidra (Jython) et PyGhidra. A lancer sur UnityFramework (ou l'executable IL2CPP).
-#@category SubwayMods
+Contexte : jeu Unity IL2CPP (Subway Surfers), IPA iOS fourni. Usage perso, hors-ligne.
 
-# (nom, RVA tire de dump.cs)  -> VA Ghidra = image base + RVA
-PATCHES = [
-    ("DebugSettings.get_IsAllowed", 0x341068),
-]
+Objectif : créer un mode "The Floor is Lava". Quelques secondes (3 s) après le début d'une partie, si le joueur touche le sol (rails, hors toit de train/rampe/hoverboard/saut), il meurt.
 
-# ARM64 : mov w0, #1 ; ret
-NEW = [0x20, 0x00, 0x80, 0x52, 0xC0, 0x03, 0x5F, 0xD6]
+Étapes :
+1. Extrais l'IPA, récupère le binaire UnityFramework et global-metadata.dat, puis lance Il2CppDumper et le script Ghidra (ghidra.py + script.json).
+2. Dans la classe `Character` (singleton `Character.Instance`), décompile et explique :
+   - `IsRunningOnGround()` (RVA 0x2C5B94) : renvoie-t-il vrai sur un toit de train, une rampe, un hoverboard, en saut ? Sinon, trouve la bonne condition "au sol" (voir aussi `IsGrounded` à l'offset 0xC8, `IsAboveGroundOfCharacterRoute` getter 0x2BFFAC, `LastGroundedY`).
+   - `ExecuteKillSwitch()` (RVA 0x2C400C) : que fait-elle exactement ? Tue-t-elle proprement le joueur (DeathCause.KillSwitch = 3) ? Quelles conditions faut-il (ex. champ `_killSwitchEnabled` à 0x90, `KillSwitchEnabled` setter 0x2BFEEC) ?
+   - `Update()` (RVA 0x2C3A78) et `FixedUpdate()` (0x2C3990) : où brancher le hook.
+   - Plan B pour tuer : `HandleStumble(...)` (0x2C7F88) avec isCriticalHit = true, ou `NotifyCriticalHit` (0x2C8538).
+   - Comment détecter le début de partie (timer à zéro quand la partie démarre).
+3. Écris un tweak/dylib qui :
+   - résout la base de UnityFramework au runtime (dyld image header + slide) et applique les RVA ci-dessus ;
+   - hooke `Character.Update` ;
+   - démarre un timer de 3 s au début de la partie ;
+   - ensuite, si la condition "au sol" est vraie, appelle `ExecuteKillSwitch` sur l'instance.
+4. Prépare un workflow GitHub Actions qui compile le dylib et l'injecte dans l'IPA (sideload, sans jailbreak), puis produit l'IPA patchée en artefact.
 
-def sb(v):
-    return v - 256 if v > 127 else v
-
-base = currentProgram.getImageBase()
-mem = currentProgram.getMemory()
-fm = currentProgram.getFunctionManager()
-rm = currentProgram.getReferenceManager()
-print("Image base : %s" % base)
-
-for name, rva in PATCHES:
-    addr = base.add(rva)
-    fn = fm.getFunctionAt(addr)
-    print("")
-    print("=== %s  RVA 0x%X  ->  %s" % (name, rva, addr))
-    if fn is None:
-        print("ATTENTION : aucune fonction a cette adresse.")
-        print("L'image base n'est peut-etre pas 0x100000000, ou ce n'est pas le bon binaire.")
-        if not askYesNo("Patch", "Pas de fonction a %s. Patcher quand meme ?" % addr):
-            continue
-    else:
-        print("fonction trouvee : %s" % fn.getName())
-    old = [mem.getByte(addr.add(i)) & 0xFF for i in range(len(NEW))]
-    print("octets d'origine : %s" % " ".join("%02X" % b for b in old))
-    if old == NEW:
-        print("deja patche, rien a faire")
-        continue
-    try:
-        info = mem.getAddressSourceInfo(addr)
-        print("offset dans le fichier : 0x%X" % info.getFileBytesOffset())
-    except Exception as e:
-        print("offset fichier indisponible (%s)" % e)
-    clearListing(addr, addr.add(len(NEW) - 1))
-    for i in range(len(NEW)):
-        setByte(addr.add(i), sb(NEW[i]))
-    disassemble(addr)
-    print("octets patches   : %s" % " ".join("%02X" % b for b in NEW))
-    refs = rm.getReferencesTo(addr)
-    n = 0
-    for r in refs:
-        n += 1
-        if n <= 15:
-            print("  appelee depuis : %s" % r.getFromAddress())
-    print("  (%d references)" % n)
-
-print("")
-print("FINI. Exporte avec : File > Export Program > Format 'Original File' > OK.")
+Livrables : un résumé de ce que font les 3 méthodes (avec leur pseudo-code), le code du hook, le workflow, et la liste de ce qui reste incertain. Ne devine pas : si un RVA ne correspond pas au binaire de l'IPA, retrouve la fonction par son nom via le dump.
